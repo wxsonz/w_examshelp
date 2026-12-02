@@ -35,7 +35,10 @@ from engine import database
 from engine.pack import load_all, spec
 from engine.tracks import EXTRA, PISCINE_2026, TRACKS
 
-CFLAGS = ["-Wall", "-Wextra", "-Werror"]
+# -std=gnu17: the C the exam machines compile. GCC 15 and later default to
+# C23, where the subjects' `int (*cmp)()` means "no arguments" and a correct
+# ft_list_remove_if no longer compiles.
+CFLAGS = ["-Wall", "-Wextra", "-Werror", "-std=gnu17"]
 RUN_TIMEOUT = 5
 
 

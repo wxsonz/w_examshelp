@@ -2,7 +2,10 @@ import os
 import re
 import subprocess
 
-CFLAGS = ["-Wall", "-Wextra", "-Werror"]
+# -std=gnu17: the C the exam machines compile. GCC 15 and later default to
+# C23, where the subjects' `int (*cmp)()` means "no arguments" and a correct
+# ft_list_remove_if no longer compiles.
+CFLAGS = ["-Wall", "-Wextra", "-Werror", "-std=gnu17"]
 COMPILE_TIMEOUT = 30
 
 # Libc functions the exam commonly bans. Only these are reported, so an
