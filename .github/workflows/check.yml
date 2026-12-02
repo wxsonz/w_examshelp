@@ -1,0 +1,20 @@
+# Every reference solution compiles and passes its tests (build_db --check);
+# every reference and stub is graded as a student's would be (selftest).
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: python3 engine/scripts/build_db.py --check
+      - run: python3 engine/scripts/selftest.py
