@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Generate engine/config/exercises_db.json from the exercise pack.
+"""Generate engine/config/ from the exercise pack.
 
 For every exercise this script:
 
@@ -7,47 +6,53 @@ For every exercise this script:
   2. runs it against each declared input and records what it printed,
   3. compiles a do-nothing stub and requires it to FAIL at least one test.
 
-Step 3 is the important one. The database this replaced was written by hand, and
-105 of its 118 exercises expected `null` output from every test -- so an empty
-`int main(void){return 0;}` scored "All 3/3 tests passed". An exercise that
-cannot tell a real solution from a stub is a broken exercise, and this build
-refuses to ship one.
+Step 3 is the important one. The database this replaced was written by hand,
+and 105 of its 118 exercises expected `null` output from every test -- so an
+empty `int main(void){return 0;}` scored "All 3/3 tests passed". An exercise
+that cannot tell a real solution from a stub is a broken exercise, and this
+build refuses to ship one.
 
 Usage:
-    python3 engine/scripts/build_db.py             # build, refuse on any failure
-    python3 engine/scripts/build_db.py --check     # verify without writing
-    python3 engine/scripts/build_db.py --only NAME # work on a single exercise
+    python3 -m engine.scripts.build_db              # build; refuse on failure
+    python3 -m engine.scripts.build_db --check      # verify without writing
+    python3 -m engine.scripts.build_db --only NAME  # just one exercise
 """
 
 import argparse
-import json
 import os
 import shlex
 import subprocess
 import sys
 import tempfile
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-if BASE_DIR not in sys.path:
-    sys.path.insert(0, BASE_DIR)
+from collections.abc import Iterator, Mapping, Sequence
+from typing import Final
 
 from engine import database
+from engine.compiler import CFLAGS
 from engine.pack import load_all, spec
+from engine.shared import (
+    Database,
+    ExamshelpError,
+    Exercise,
+    GradedTest,
+    PackExercise,
+    PackTest,
+    Track,
+)
 from engine.tracks import EXTRA, PISCINE_2026, TRACKS
 
-# -std=gnu17: the C the exam machines compile. GCC 15 and later default to
-# C23, where the subjects' `int (*cmp)()` means "no arguments" and a correct
-# ft_list_remove_if no longer compiles.
-CFLAGS = ["-Wall", "-Wextra", "-Werror", "-std=gnu17"]
-RUN_TIMEOUT = 5
+RUN_TIMEOUT: Final = 5
 
 
-class BuildError(Exception):
-    pass
+class BuildError(ExamshelpError):
+    """An exercise that does not build or does not verify."""
 
 
-def compile_solution(work_dir, exercise, sources, tag):
-    """Compile a {filename: text} map plus the harness. Returns the binary path."""
+def compile_solution(
+    work_dir: str, exercise: PackExercise, sources: Mapping[str, str], tag: str
+) -> str:
+    """Compile a {filename: text} map plus the harness; return the binary."""
     src_dir = os.path.join(work_dir, tag)
     os.makedirs(src_dir, exist_ok=True)
 
@@ -67,21 +72,23 @@ def compile_solution(work_dir, exercise, sources, tag):
 
     binary = os.path.join(src_dir, "a.out")
     result = subprocess.run(
-        ["gcc"] + CFLAGS + ["-I", src_dir, "-o", binary] + c_files,
+        ["gcc", *CFLAGS, "-I", src_dir, "-o", binary, *c_files],
         capture_output=True,
         text=True,
         timeout=60,
     )
     if result.returncode != 0:
         raise BuildError(
-            f"{exercise['name']}: {tag} does not compile\n{result.stderr.strip()}"
+            f"{exercise['name']}: {tag} does not compile\n"
+            f"{result.stderr.strip()}"
         )
     return binary
 
 
-def run_test(binary, test):
+def run_test(binary: str, test: PackTest) -> tuple[str, int]:
+    """Run the binary on one test; return (stdout, exit status)."""
     proc = subprocess.run(
-        [binary] + test["argv"],
+        [binary, *test["argv"]],
         input=test["stdin"],
         capture_output=True,
         text=True,
@@ -90,14 +97,14 @@ def run_test(binary, test):
     return proc.stdout, proc.returncode
 
 
-def build_exercise(exercise):
-    """Run the reference against every input and return the expected results."""
+def build_exercise(exercise: PackExercise) -> list[GradedTest]:
+    """Run the reference on every input; return the tests with their output."""
     with tempfile.TemporaryDirectory() as work_dir:
         reference = compile_solution(
             work_dir, exercise, spec.reference_sources(exercise), "reference"
         )
 
-        expected = []
+        expected: list[GradedTest] = []
         for test in exercise["tests"]:
             try:
                 stdout, returncode = run_test(reference, test)
@@ -105,19 +112,19 @@ def build_exercise(exercise):
                 raise BuildError(
                     f"{exercise['name']}: reference solution timed out on "
                     f"argv={test['argv']}"
-                )
+                ) from None
             if returncode != 0:
                 raise BuildError(
                     f"{exercise['name']}: reference solution exited with "
                     f"{returncode} on argv={test['argv']}"
                 )
-            # A second run must agree, or the test is not deterministic and would
-            # fail students at random.
+            # A second run must agree, or the test is not deterministic and
+            # would fail students at random.
             again, _ = run_test(reference, test)
             if again != stdout:
                 raise BuildError(
-                    f"{exercise['name']}: reference output is not deterministic "
-                    f"for argv={test['argv']}"
+                    f"{exercise['name']}: reference output is not"
+                    f" deterministic for argv={test['argv']}"
                 )
             expected.append(
                 {
@@ -134,8 +141,8 @@ def build_exercise(exercise):
     return expected
 
 
-def _parse_transcripts(subject):
-    """Pull `$> ./prog args | cat -e` transcripts and their output out of a subject.
+def _parse_transcripts(subject: str) -> Iterator[tuple[list[str], list[str]]]:
+    """Yield the `$> ./prog args | cat -e` transcripts of a subject.
 
     Yields (argv, expected_lines) so the build can prove that every example a
     student reads is what the reference actually prints.
@@ -161,9 +168,9 @@ def _parse_transcripts(subject):
             i += 1
             continue
 
-        # Expected-output lines are indented to match the `$>` line. Strip exactly
-        # that prefix rather than lstrip()-ing, because leading spaces can be part
-        # of the expected output (str_capitalizer preserves them).
+        # Expected-output lines are indented to match the `$>` line. Strip
+        # exactly that prefix rather than lstrip()-ing, because leading spaces
+        # can be part of the expected output (str_capitalizer preserves them).
         indent = " " * (len(raw) - len(raw.lstrip()))
 
         i += 1
@@ -171,24 +178,26 @@ def _parse_transcripts(subject):
         while i < len(lines):
             candidate = lines[i]
             if candidate.startswith(indent):
-                candidate = candidate[len(indent):]
+                candidate = candidate.removeprefix(indent)
             else:
                 candidate = candidate.lstrip()
-            if candidate.strip().startswith("$>") or not candidate.endswith("$"):
+            if candidate.strip().startswith("$>") or not candidate.endswith(
+                "$"
+            ):
                 break
             output.append(candidate[:-1])
             i += 1
         yield argv[1:], output
 
 
-def _verify_subject_examples(binary, exercise):
+def _verify_subject_examples(binary: str, exercise: PackExercise) -> None:
     """Prove that every shell transcript in the subject is real.
 
     Prose examples ("ft_range(1, 3) -> [1, 2, 3]") are not transcripts and are
     skipped; anything written as a `$> ./prog ...` session is executed.
     """
     for argv, want_lines in _parse_transcripts(exercise["subject"]):
-        stdout, _ = run_test(binary, {"argv": argv, "stdin": ""})
+        stdout, _ = run_test(binary, {"argv": argv, "stdin": "", "note": ""})
         got_lines = stdout.split("\n")
         if got_lines and got_lines[-1] == "":
             got_lines.pop()
@@ -202,7 +211,9 @@ def _verify_subject_examples(binary, exercise):
             )
 
 
-def _assert_stub_fails(work_dir, exercise, expected):
+def _assert_stub_fails(
+    work_dir: str, exercise: PackExercise, expected: Sequence[GradedTest]
+) -> None:
     """The honesty check: a do-nothing solution must not pass these tests."""
     stub_sources = dict(spec.reference_sources(exercise))
     stub_sources[exercise["files"][0]] = spec.make_stub(exercise)
@@ -223,11 +234,13 @@ def _assert_stub_fails(work_dir, exercise, expected):
 
     raise BuildError(
         f"{exercise['name']}: a do-nothing stub passes every test, so this "
-        "exercise asserts nothing. Add inputs that produce distinguishable output."
+        "exercise asserts nothing. Add inputs that produce distinguishable"
+        " output."
     )
 
 
-def main():
+def main() -> int:
+    """Build or verify the database; return the exit code."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--check",
@@ -244,8 +257,8 @@ def main():
             print(f"no exercise named {args.only!r}", file=sys.stderr)
             return 1
 
-    entries = {}
-    failures = []
+    entries: dict[str, Exercise] = {}
+    failures: list[str] = []
     total_tests = 0
 
     for exercise in exercises:
@@ -261,8 +274,10 @@ def main():
             continue
 
         total_tests += len(expected)
-        print(f"  ok    {exercise['name']:<22} {_placement(exercise):<26}"
-              f"{len(expected)} tests")
+        print(
+            f"  ok    {exercise['name']:<22} {_placement(exercise):<26}"
+            f"{len(expected)} tests"
+        )
 
         entries[exercise["name"]] = {
             "id": exercise["name"],
@@ -281,13 +296,16 @@ def main():
         }
 
     if failures:
-        print(f"\n{len(failures)} exercise(s) failed verification:\n", file=sys.stderr)
+        print(
+            f"\n{len(failures)} exercise(s) failed verification:\n",
+            file=sys.stderr,
+        )
         for message in failures:
             print(f"* {message}\n", file=sys.stderr)
         return 1
 
     tracks = _index_tracks(entries)
-    built = {
+    built: Database = {
         "generated_by": "engine/scripts/build_db.py",
         "warning": database.WARNING,
         "total_exercises": len(entries),
@@ -305,7 +323,9 @@ def main():
 
     if args.only:
         # Writing now would prune every exercise but this one.
-        print("\n--only verifies but never writes; rerun without it to rebuild.")
+        print(
+            "\n--only verifies but never writes; rerun without it to rebuild."
+        )
         return 0
 
     removed = database.write(built)
@@ -322,23 +342,24 @@ def main():
     return 0
 
 
-def _placement(exercise):
-    """"exam_01/5 exam_02/1", for the build log."""
+def _placement(exercise: PackExercise) -> str:
+    """Return "exam_01/5 exam_02/1", for the build log."""
     return " ".join(
-        f"{track}/{level}" for track, level in sorted(exercise["exams"].items())
+        f"{track}/{level}"
+        for track, level in sorted(exercise["exams"].items())
     )
 
 
-def _index_tracks(entries):
+def _index_tracks(entries: Mapping[str, Exercise]) -> dict[str, Track]:
     """Group the exercises by track and level.
 
-    Each exercise is stored once, under `exercises`; this is the index that says
-    where it appears. An exercise in two exams is placed twice and duplicated
-    never -- which matters, because its level differs between them.
+    Each exercise is stored once, under `exercises`; this is the index that
+    says where it appears. An exercise in two exams is placed twice and
+    duplicated never -- which matters, because its level differs between them.
     """
-    tracks = {}
+    tracks: dict[str, Track] = {}
     for track in TRACKS:
-        levels = {}
+        levels: dict[int, list[str]] = {}
         for name, entry in entries.items():
             if track in entry["exams"]:
                 levels.setdefault(entry["exams"][track], []).append(name)

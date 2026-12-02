@@ -15,41 +15,51 @@ Three things the previous renderer got wrong, all visible on screen:
 
 import re
 import shutil
+from collections.abc import Callable, Iterable, Iterator
+from typing import Final
 
-from engine.textwidth import char_width, display_width, pad, strip_ansi  # noqa: F401
+from engine.textwidth import char_width, display_width, pad, strip_ansi
 
-RESET = "\033[0m"
-BOLD = "\033[1m"
-DIM = "\033[2m"
+__all__ = [
+    "BLUE", "BOLD", "CYAN", "DIM", "GREEN", "MAGENTA", "RED", "RESET",
+    "WHITE", "YELLOW", "box_width", "char_width", "display_width",
+    "draw_box", "pad", "rule", "strip_ansi", "terminal_width", "visible",
+    "wrap",
+]  # fmt: skip
 
-CYAN = "\033[1;36m"
-MAGENTA = "\033[1;35m"
-YELLOW = "\033[1;33m"
-GREEN = "\033[1;32m"
-RED = "\033[1;31m"
-WHITE = "\033[1;37m"
-BLUE = "\033[1;34m"
+RESET: Final = "\033[0m"
+BOLD: Final = "\033[1m"
+DIM: Final = "\033[2m"
 
-MIN_WIDTH = 44
-MAX_WIDTH = 100
+CYAN: Final = "\033[1;36m"
+MAGENTA: Final = "\033[1;35m"
+YELLOW: Final = "\033[1;33m"
+GREEN: Final = "\033[1;32m"
+RED: Final = "\033[1;31m"
+WHITE: Final = "\033[1;37m"
+BLUE: Final = "\033[1;34m"
 
-_SGR = re.compile(r"\x1b\[[0-9;]*m")
-_RULE = re.compile(r"^\s*([-=_*~])\1{7,}\s*$")
+MIN_WIDTH: Final = 44
+MAX_WIDTH: Final = 100
+
+_SGR: Final = re.compile(r"\x1b\[[0-9;]*m")
+_RULE: Final = re.compile(r"^\s*([-=_*~])\1{7,}\s*$")
 
 
-def terminal_width(default=80):
+def terminal_width(default: int = 80) -> int:
+    """Return the terminal's width in columns, or `default`."""
     try:
         return shutil.get_terminal_size((default, 24)).columns
     except OSError:
         return default
 
 
-def box_width(preferred=76):
-    """Box width that fits the current terminal."""
+def box_width(preferred: int = 76) -> int:
+    """Return a box width that fits the current terminal."""
     return max(MIN_WIDTH, min(preferred, MAX_WIDTH, terminal_width() - 2))
 
 
-def visible(text):
+def visible(text: str) -> str:
     """Render text the way `cat -e` does, so newlines and tabs can be seen."""
     out = []
     for ch in text:
@@ -71,10 +81,14 @@ def visible(text):
 # --------------------------------------------------------------------------
 
 
-def _tokenize(text):
+Token = tuple[str, str]  # ("char" or "sgr", the text)
+
+
+def _tokenize(text: str) -> Iterator[Token]:
     position = 0
     for match in _SGR.finditer(text):
-        for ch in text[position : match.start()]:
+        start = match.start()
+        for ch in text[position:start]:
             yield ("char", ch)
         yield ("sgr", match.group(0))
         position = match.end()
@@ -85,20 +99,26 @@ def _tokenize(text):
 class _LineBuilder:
     """Accumulates tokens into lines, carrying SGR state across breaks."""
 
-    def __init__(self, width, indent):
+    def __init__(self, width: int, indent: str) -> None:
         self.width = width
         self.indent = indent
-        self.lines = []
+        self.lines: list[str] = []
         self.state = ""
-        self.line = []
+        self.line: list[Token] = []
         self.line_state = ""
         self.line_w = 0
         self.first = True
 
-    def limit(self):
-        return self.width if self.first else self.width - display_width(self.indent)
+    def limit(self) -> int:
+        """Return the width the current line may fill."""
+        return (
+            self.width
+            if self.first
+            else self.width - display_width(self.indent)
+        )
 
-    def emit(self):
+    def emit(self) -> None:
+        """Close the current line and start the next."""
         if not self.line and self.first:
             return
         body = "".join(value for _, value in self.line)
@@ -117,7 +137,14 @@ class _LineBuilder:
         self.line_state = self.state
         self.line_w = 0
 
-    def add_word(self, tokens, word_w, entry_state, leading_space):
+    def add_word(
+        self,
+        tokens: list[Token],
+        word_w: int,
+        entry_state: str,
+        leading_space: bool,
+    ) -> None:
+        """Append a word, breaking the line first if it does not fit."""
         space_w = 1 if (leading_space and self.line_w) else 0
         if self.line_w and self.line_w + space_w + word_w > self.limit():
             self.emit()
@@ -130,17 +157,18 @@ class _LineBuilder:
         self.line.extend(tokens)
         self.line_w += word_w
 
-    def finish(self):
+    def finish(self) -> list[str]:
+        """Return every line, the last one closed."""
         if self.line or not self.lines:
             self.emit()
         return self.lines
 
 
-def wrap(text, width, indent="  "):
-    """Wrap to a display width without breaking escape sequences or losing colour.
+def wrap(text: object, width: int, indent: str = "  ") -> list[str]:
+    """Wrap to a display width, keeping escape sequences and colour.
 
-    Continuation lines are prefixed with `indent` and re-open whatever SGR state
-    was active at the break, so a coloured paragraph stays coloured.
+    Continuation lines are prefixed with `indent` and re-open whatever SGR
+    state was active at the break, so a coloured paragraph stays coloured.
     """
     text = str(text)
     if width <= 1:
@@ -150,11 +178,12 @@ def wrap(text, width, indent="  "):
 
     builder = _LineBuilder(width, indent)
     state = ""
-    word, word_w, word_state = [], 0, ""
+    word: list[Token] = []
+    word_w, word_state = 0, ""
     pending_space = False
 
-    def flush_word():
-        nonlocal word, word_w, word_state, pending_space
+    def flush_word() -> None:
+        nonlocal word, word_w, pending_space
         if word:
             builder.add_word(word, word_w, word_state, pending_space)
             word, word_w = [], 0
@@ -194,14 +223,20 @@ def wrap(text, width, indent="  "):
 # --------------------------------------------------------------------------
 
 
-def draw_box(title, lines, color=CYAN, footer=None, preferred=76, out=print,
-             indent="  "):
+def draw_box(
+    title: str,
+    lines: Iterable[str],
+    color: str = CYAN,
+    footer: str | None = None,
+    out: Callable[[str], None] = print,
+    indent: str = "  ",
+) -> None:
     """Draw a titled box that fits the terminal and wraps its contents.
 
     A line that is nothing but a run of dashes (the rule in every official
     subject) is refitted to the box instead of overflowing it.
     """
-    width = box_width(preferred)
+    width = box_width()
     inner = width - 4
 
     title_w = display_width(title)
@@ -227,7 +262,11 @@ def draw_box(title, lines, color=CYAN, footer=None, preferred=76, out=print,
         out(f"{color}╰{'─' * (width - 2)}╯{RESET}")
 
 
-def rule(label=None, color=CYAN, out=print):
+def rule(
+    label: str | None = None,
+    color: str = CYAN,
+    out: Callable[[str], None] = print,
+) -> None:
     """A full-width horizontal rule, optionally with a centred label."""
     width = box_width()
     if not label:

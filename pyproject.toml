@@ -1,0 +1,19 @@
+[project]
+name = "examshelp"
+version = "0.9.0"
+description = "Practise the 42 exams: subjects, a byte-exact grader, Thai and English."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = []
+
+[dependency-groups]
+dev = ["flake8", "mypy", "ruff"]
+
+[tool.mypy]
+python_version = "3.10"
+exclude = ["^references/", "^history/", "^rendu/", "^subjects/"]
+
+[tool.ruff]
+line-length = 79
+extend-exclude = ["references", "history", "rendu", "subjects"]

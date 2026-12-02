@@ -5,44 +5,51 @@ written by hand: engine/scripts/build_db.py compiles the reference, runs it
 against the declared inputs, and records what it printed. A subject and its
 tests therefore cannot drift apart.
 
-The build also compiles a do-nothing *stub* for each exercise and requires it to
-fail. That is what keeps the grader honest -- the old database shipped 105
+The build also compiles a do-nothing *stub* for each exercise and requires it
+to fail. That is what keeps the grader honest -- the old database shipped 105
 exercises whose every test expected `null`, so `int main(void){return 0;}`
 scored "All 3/3 tests passed".
 """
 
 import re
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Final
 
+from engine.shared import ExamshelpError, PackExercise, PackTest
 from engine.textwidth import display_width, pad
 from engine.tracks import ADDED, EXTRA, PISCINE_2026, SOURCES, TRACKS
 
-PROGRAM = "program"
-FUNCTION = "function"
+PROGRAM: Final = "program"
+FUNCTION: Final = "function"
 
-RULE_WIDTH = 80
+RULE_WIDTH: Final = 80
 
 
-class SpecError(Exception):
+class SpecError(ExamshelpError):
     """Raised for a malformed exercise definition."""
 
 
 def ex(
-    name,
-    exams,
-    kind,
-    allowed,
-    subject,
-    subject_th,
-    reference,
-    tests,
-    source=PISCINE_2026,
-    files=None,
-    prototype=None,
-    harness=None,
-    hints=(),
-    stub=None,
-):
-    """Declare one exercise. Returns a plain dict; see module docstring.
+    *,
+    name: str,
+    exams: Mapping[str, int],
+    kind: str,
+    allowed: Iterable[str],
+    subject: str,
+    subject_th: str,
+    reference: dict[str, str] | str,
+    tests: Sequence[Sequence[str]],
+    source: str = PISCINE_2026,
+    files: Sequence[str] | None = None,
+    prototype: str | None = None,
+    harness: str | None = None,
+    hints: Iterable[str] = (),
+    stub: str | None = None,
+) -> PackExercise:
+    """Declare one exercise; see the module docstring.
+
+    Every argument is a keyword, so the long list cannot be passed in the
+    wrong order.
 
     `exams` maps a track id to the level the exercise holds *in that track*, so
     an exercise that appears in several exams is declared once and placed
@@ -56,13 +63,17 @@ def ex(
         raise SpecError(f"{name}: function exercises need a harness main()")
     if kind == PROGRAM and harness:
         raise SpecError(f"{name}: program exercises must not define a harness")
-    if not isinstance(exams, dict) or not exams:
-        raise SpecError(f"{name}: exams must be a non-empty {{track: level}} mapping")
+    if not exams:
+        raise SpecError(
+            f"{name}: exams must be a non-empty {{track: level}} mapping"
+        )
     for track, level in exams.items():
         if track not in TRACKS:
             raise SpecError(f"{name}: unknown track {track!r}")
         if not isinstance(level, int) or level < 0:
-            raise SpecError(f"{name}: level {level!r} in {track} is not a level number")
+            raise SpecError(
+                f"{name}: level {level!r} in {track} is not a level number"
+            )
     if source not in SOURCES:
         raise SpecError(f"{name}: source must be one of {', '.join(SOURCES)}")
     if not tests:
@@ -82,16 +93,16 @@ def ex(
         "harness": harness,
         "hints": list(hints),
         "stub": stub,
-        "tests": [_norm_test(name, t) for t in tests],
+        "tests": [_norm_test(argv) for argv in tests],
     }
 
 
-def reference_sources(exercise):
-    """The reference solution as a {filename: source} mapping.
+def reference_sources(exercise: PackExercise) -> dict[str, str]:
+    """Return the reference solution as a {filename: source} mapping.
 
-    An exercise may declare `reference` as a single string (written to the first
-    expected file) or as a dict, which is how multi-file exercises such as the
-    ft_list_* family ship their header alongside the .c file.
+    An exercise may declare `reference` as a single string (written to the
+    first expected file) or as a dict, which is how multi-file exercises such
+    as the ft_list_* family ship their header alongside the .c file.
     """
     ref = exercise["reference"]
     if isinstance(ref, dict):
@@ -99,29 +110,23 @@ def reference_sources(exercise):
     return {exercise["files"][0]: ref}
 
 
-def _norm_test(ex_name, t):
-    if isinstance(t, (list, tuple)):
-        t = {"argv": list(t)}
-    argv = [str(a) for a in t.get("argv", [])]
-    return {
-        "argv": argv,
-        "stdin": t.get("stdin", ""),
-        "note": t.get("note", ""),
-    }
+def _norm_test(argv: Sequence[str]) -> PackTest:
+    """Return a test with no stdin and no note: the pack declares only argv."""
+    return {"argv": list(argv), "stdin": "", "note": ""}
 
 
 # --------------------------------------------------------------------------
 # Subject rendering
 # --------------------------------------------------------------------------
 
-_HEADERS = {
+_HEADERS: Final[Mapping[str, tuple[str, str, str]]] = {
     "en": ("Assignment name", "Expected files", "Allowed functions"),
     "th": ("ชื่อโจทย์", "ไฟล์ที่ต้องส่ง", "ฟังก์ชันที่ใช้ได้"),
 }
 
 
-def render_subject(exercise, lang="en", rule_width=RULE_WIDTH):
-    """Compose an authentic 42-style subject block.
+def render_subject(exercise: PackExercise, lang: str = "en") -> str:
+    """Return an authentic 42-style subject block.
 
     The header is always derived from the exercise metadata, so it can never
     contradict what `status` reports or what the grader looks for.
@@ -140,8 +145,11 @@ def render_subject(exercise, lang="en", rule_width=RULE_WIDTH):
     if exercise["prototype"]:
         values.append(exercise["prototype"])
 
-    lines = [f"{pad(label, width)} : {value}" for label, value in zip(labels, values)]
-    lines += ["-" * rule_width, "", body]
+    lines = [
+        f"{pad(label, width)} : {value}"
+        for label, value in zip(labels, values)
+    ]
+    lines += ["-" * RULE_WIDTH, "", body]
     return "\n".join(lines) + "\n"
 
 
@@ -151,14 +159,16 @@ def render_subject(exercise, lang="en", rule_width=RULE_WIDTH):
 # --------------------------------------------------------------------------
 
 
-def parse_prototype(proto):
+def parse_prototype(
+    proto: str,
+) -> tuple[str, str, list[tuple[str, str | None]]]:
     """Split a C prototype into (return_type, name, [(type, name), ...])."""
     text = proto.strip().rstrip(";").strip()
     try:
         open_paren = text.index("(")
         close_paren = text.rindex(")")
     except ValueError:
-        raise SpecError(f"cannot parse prototype: {proto!r}")
+        raise SpecError(f"cannot parse prototype: {proto!r}") from None
 
     head = text[:open_paren]
     m = re.search(r"([A-Za-z_]\w*)\s*$", head)
@@ -167,14 +177,17 @@ def parse_prototype(proto):
 
     fn_name = m.group(1)
     ret_type = head[: m.start()].strip()
-    params = [p.strip() for p in _split_params(text[open_paren + 1 : close_paren])]
+    first = open_paren + 1
+    inside = text[first:close_paren]
+    params = [p.strip() for p in _split_params(inside)]
     params = [p for p in params if p and p != "void"]
     return ret_type, fn_name, [(p, _param_name(p)) for p in params]
 
 
-def _split_params(text):
+def _split_params(text: str) -> list[str]:
     """Split on commas that are not nested inside parentheses or brackets."""
-    out, depth, current = [], 0, ""
+    out: list[str] = []
+    depth, current = 0, ""
     for ch in text:
         if ch in "([":
             depth += 1
@@ -189,8 +202,8 @@ def _split_params(text):
     return out
 
 
-def _param_name(param):
-    """Best-effort identifier for a parameter, or None if unnamed."""
+def _param_name(param: str) -> str | None:
+    """Return a parameter's name, best effort, or None if it has none."""
     # Function pointers: the name sits inside the first parenthesised group.
     fp = re.search(r"\(\s*\*\s*([A-Za-z_]\w*)\s*\)", param)
     if fp:
@@ -207,11 +220,19 @@ def _param_name(param):
     return candidate
 
 
-_INT_TYPES = ("int", "char", "long", "short", "size_t", "unsigned", "_Bool")
+_INT_TYPES: Final = (
+    "int",
+    "char",
+    "long",
+    "short",
+    "size_t",
+    "unsigned",
+    "_Bool",
+)
 
 
-def make_stub(exercise):
-    """C source for a syntactically valid solution that does nothing useful.
+def make_stub(exercise: PackExercise) -> str:
+    """Return C source for a valid solution that does nothing useful.
 
     The build requires this to FAIL grading; if it passes, the exercise has no
     real assertions and must not ship.
@@ -222,15 +243,21 @@ def make_stub(exercise):
     if exercise["kind"] == PROGRAM:
         return "int main(void)\n{\n\treturn (0);\n}\n"
 
-    ret_type, fn_name, params = parse_prototype(exercise["prototype"])
+    prototype = exercise["prototype"]
+    if prototype is None:
+        raise SpecError(
+            f"{exercise['name']}: a function exercise needs a prototype"
+        )
+    ret_type, _, params = parse_prototype(prototype)
     body = []
-    for i, (ptype, pname) in enumerate(params):
+    for i, (_, pname) in enumerate(params):
         if pname:
             body.append(f"\t(void){pname};")
         else:
             raise SpecError(
-                f"{exercise['name']}: parameter {i + 1} of the prototype is unnamed, "
-                "so no stub can be synthesised -- pass stub= explicitly"
+                f"{exercise['name']}: parameter {i + 1} of the prototype is"
+                " unnamed, so no stub can be synthesised -- pass stub="
+                " explicitly"
             )
 
     if ret_type.replace(" ", "") == "void":
@@ -241,28 +268,31 @@ def make_stub(exercise):
         body.append("\treturn (0);")
     else:
         raise SpecError(
-            f"{exercise['name']}: unknown return type {ret_type!r} -- pass stub= explicitly"
+            f"{exercise['name']}: unknown return type {ret_type!r} -- pass"
+            " stub= explicitly"
         )
 
-    return f"{exercise['prototype'].rstrip(';')}\n{{\n" + "\n".join(body) + "\n}\n"
+    head = prototype.rstrip(";")
+    return f"{head}\n{{\n" + "\n".join(body) + "\n}\n"
 
 
-def validate(exercises):
+def validate(exercises: list[PackExercise]) -> dict[str, PackExercise]:
     """Check pack-level invariants. Raises SpecError on the first problem."""
-    seen = {}
+    seen: dict[str, PackExercise] = {}
     for e in exercises:
         if e["name"] in seen:
             raise SpecError(f"duplicate exercise name: {e['name']}")
         seen[e["name"]] = e
 
-        # The drill track and the drill source imply each other; anything with a
-        # place on an exam ladder must say which one it is.
+        # The drill track and the drill source imply each other; anything with
+        # a place on an exam ladder must say which one it is.
         tracks = set(e["exams"])
         if e["source"] == EXTRA and tracks != {EXTRA}:
             raise SpecError(
                 f"{e['name']}: source is {EXTRA!r} but it claims "
-                f"{', '.join(sorted(tracks - {EXTRA}))} -- drill-only exercises live "
-                f"in the {EXTRA} track. Placing it on an exam makes it {ADDED!r}."
+                f"{', '.join(sorted(tracks - {EXTRA}))} -- drill-only"
+                f" exercises live in the {EXTRA} track. Placing it on an exam"
+                f" makes it {ADDED!r}."
             )
         if e["source"] != EXTRA and EXTRA in tracks:
             raise SpecError(
@@ -274,39 +304,39 @@ def validate(exercises):
         for filename in sources:
             if filename not in e["files"]:
                 raise SpecError(
-                    f"{e['name']}: reference provides {filename!r}, which is not in "
-                    f"the expected files {e['files']}"
+                    f"{e['name']}: reference provides {filename!r}, which is"
+                    f" not in the expected files {e['files']}"
                 )
         joined = "\n".join(sources.values())
 
         if e["kind"] == FUNCTION:
-            _, fn_name, _ = parse_prototype(e["prototype"])
+            _, fn_name, _ = parse_prototype(e["prototype"] or "")
             if fn_name != e["name"]:
                 raise SpecError(
-                    f"{e['name']}: prototype declares {fn_name!r}, which does not "
-                    "match the exercise name"
+                    f"{e['name']}: prototype declares {fn_name!r}, which does"
+                    " not match the exercise name"
                 )
             if re.search(r"\bmain\s*\(", joined):
                 raise SpecError(
-                    f"{e['name']}: reference solution for a function exercise must "
-                    "not define main() -- that belongs in the harness"
+                    f"{e['name']}: reference solution for a function exercise"
+                    " must not define main() -- that belongs in the harness"
                 )
         else:
             if not re.search(r"\bmain\s*\(", joined):
                 raise SpecError(
-                    f"{e['name']}: reference solution for a program exercise must "
-                    "define main()"
+                    f"{e['name']}: reference solution for a program exercise"
+                    " must define main()"
                 )
 
     _validate_ladders(exercises)
     return seen
 
 
-def _validate_ladders(exercises):
+def _validate_ladders(exercises: list[PackExercise]) -> None:
     """Each track must be a ladder with no missing rung.
 
-    A typo that puts an exercise at level 9 of a four-level exam would otherwise
-    strand the student on an empty level with nothing left to solve.
+    A typo that puts an exercise at level 9 of a four-level exam would
+    otherwise strand the student on an empty level with nothing left to solve.
     """
     for track in TRACKS:
         levels = sorted(

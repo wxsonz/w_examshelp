@@ -16,3 +16,9 @@ references/
 # Local working docs: kept on this machine, not published.
 CONTRIBUTING.md
 plan.md
+
+# Python tooling
+.venv/
+.mypy_cache/
+.ruff_cache/
+*.tmp

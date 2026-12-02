@@ -7,22 +7,28 @@ ordinary files -- see engine/pack/loader.py for the layout.
 imports it. The code that reads it is here in engine/pack/.
 
 engine/config/ is a *generated artefact* built from that directory. Never edit
-it by hand -- run `python3 engine/scripts/build_db.py`, which regenerates it and
-re-verifies every reference solution on the way.
+it by hand -- run `python3 -m engine.scripts.build_db`, which regenerates it
+and re-verifies every reference solution on the way.
 """
 
 import os
+from typing import Final
 
 from engine.pack import loader, spec
+from engine.shared import PackExercise
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-PACK_DIR = os.environ.get("EXAMSHELP_PACK") or os.path.join(
+__all__ = ["PACK_DIR", "exercise_directories", "load_all", "loader", "spec"]
+
+BASE_DIR: Final = os.path.dirname(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+)
+PACK_DIR: Final = os.environ.get("EXAMSHELP_PACK") or os.path.join(
     BASE_DIR, "engine", "exercises"
 )
 
 
-def exercise_directories(root=None):
-    """Every exercise directory, by name."""
+def exercise_directories(root: str | None = None) -> list[str]:
+    """Return every exercise directory, sorted by name."""
     root = root or PACK_DIR
     if not os.path.isdir(root):
         raise spec.SpecError(f"no exercise pack at {root}")
@@ -34,14 +40,15 @@ def exercise_directories(root=None):
     ]
 
 
-def load_all(root=None):
-    """Every exercise in the pack, validated as a whole.
+def load_all(root: str | None = None) -> list[PackExercise]:
+    """Return every exercise in the pack, validated as a whole.
 
     Loading reports every broken exercise at once rather than stopping at the
-    first: somebody who has just added three exercises wants all three problems,
-    not three more runs.
+    first: somebody who has just added three exercises wants all three
+    problems, not three more runs.
     """
-    exercises, problems = [], []
+    exercises: list[PackExercise] = []
+    problems: list[str] = []
     for directory in exercise_directories(root):
         try:
             exercises.append(loader.load_exercise(directory))

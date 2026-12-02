@@ -1,11 +1,11 @@
-#!/usr/bin/env python3
 """Compare the exercise pack against a corpus of real exam subjects.
 
-build_db.py proves the pack is *self-consistent*: subjects, references and tests
-agree with each other. That is not the same as being *right*. If a subject and
-its reference share a misunderstanding, everything verifies and the exercise
-ships confidently wrong -- which is exactly what happened to aff_a, aff_z,
-str_capitalizer, ft_countdown, lcm and ft_atoi_base until this script was run.
+build_db.py proves the pack is *self-consistent*: subjects, references and
+tests agree with each other. That is not the same as being *right*. If a
+subject and its reference share a misunderstanding, everything verifies and the
+exercise ships confidently wrong -- which is exactly what happened to aff_a,
+aff_z, str_capitalizer, ft_countdown, lcm and ft_atoi_base until this script
+was run.
 
 So this script checks the pack against outside ground truth, on five axes:
 
@@ -24,8 +24,8 @@ The corpus is expected in references/ and is not part of this repository. If it
 is absent the script says so and exits 0, so it is safe to run anywhere.
 
 Usage:
-    python3 engine/scripts/audit_corpus.py
-    python3 engine/scripts/audit_corpus.py --corpus path/to/references
+    python3 -m engine.scripts.audit_corpus
+    python3 -m engine.scripts.audit_corpus --corpus path/to/references
 """
 
 import argparse
@@ -36,36 +36,59 @@ import shlex
 import subprocess
 import sys
 import tempfile
-
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-if BASE_DIR not in sys.path:
-    sys.path.insert(0, BASE_DIR)
+from collections.abc import Iterator
+from typing import Final, TypedDict
 
 from engine.pack import load_all, spec
-from engine.scripts.build_db import compile_solution, run_test
+from engine.scripts.build_db import BuildError, compile_solution, run_test
 from engine.tracks import EXTRA, PISCINE_2026
 
-# The nigal review files concatenate subjects, each behind a ====./N-N-name.txt====
-# banner. The other sources store one directory per exercise.
-BLOCK = re.compile(r"=+\./[\d\-]*([a-zA-Z0-9_]+)\.txt=+\n(.*?)(?=\n=====|\Z)", re.S)
+BASE_DIR: Final = os.path.dirname(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+)
 
-SUBJECT_FILE = re.compile(r"^subject.*\.txt$", re.I)
-ENGLISH_SUBJECT = re.compile(r"^subject([._-](en|eng|english))?\.txt$", re.I)
+# The nigal review files concatenate subjects, each behind a
+# ====./N-N-name.txt==== banner. The other sources store one directory per
+# exercise.
+BLOCK: Final = re.compile(
+    r"=+\./[\d\-]*([a-zA-Z0-9_]+)\.txt=+\n(.*?)(?=\n=====|\Z)", re.S
+)
 
-# PISCINE_PART's layout is exam_NN/<level>/<exercise>/, and the path is the only
-# place the exam and the level are written down.
-PLACEMENT_PATH = re.compile(r"(exam_\d+)/(\d+)/")
+SUBJECT_FILE: Final = re.compile(r"^subject.*\.txt$", re.I)
+ENGLISH_SUBJECT: Final = re.compile(
+    r"^subject([._-](en|eng|english))?\.txt$", re.I
+)
+
+# PISCINE_PART's layout is exam_NN/<level>/<exercise>/, and the path is the
+# only place the exam and the level are written down.
+PLACEMENT_PATH: Final = re.compile(r"(exam_\d+)/(\d+)/")
 
 # Real subjects elide long output with this marker; such a transcript is not
 # comparable and must not be reported as a disagreement.
-ELISION = ("[...]", "...")
+ELISION: Final = ("[...]", "...")
+
+# (name, axis, what disagrees)
+Problem = tuple[str, str, str]
+# (argv, expected lines, actual lines)
+Mismatch = tuple[list[str], list[str], list[str]]
 
 
-def _read(path):
-    return open(path, encoding="utf-8", errors="replace").read()
+class CorpusEntry(TypedDict):
+    """The best real subject found for one exercise, and where it sits."""
+
+    body: str
+    rank: tuple[int, int]
+    placement: dict[str, int]
+    examples: str
+    origin: str
 
 
-def _assignment_name(body, path):
+def _read(path: str) -> str:
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def _assignment_name(body: str, path: str) -> str:
     """The exercise this subject is for.
 
     Keyed off the `Assignment name` field the subject itself declares, which is
@@ -82,8 +105,8 @@ def _assignment_name(body, path):
     return re.sub(r"^[\d\-]+", "", os.path.basename(directory))
 
 
-def _rank(root, path):
-    """Precedence, highest wins: references/new > the 2026 exams > everything else.
+def _rank(root: str, path: str) -> tuple[int, int]:
+    """Return a precedence: references/new > the 2026 exams > the rest.
 
     The second element demotes non-English subjects, so subject.fr.txt is only
     used where no English one exists.
@@ -99,22 +122,30 @@ def _rank(root, path):
     return (source, english)
 
 
-def _entry(corpus, name):
+def _entry(corpus: dict[str, CorpusEntry], name: str) -> CorpusEntry:
     return corpus.setdefault(
         name,
-        {"body": "", "rank": (-1, -1), "placement": {}, "examples": "", "origin": ""},
+        {
+            "body": "",
+            "rank": (-1, -1),
+            "placement": {},
+            "examples": "",
+            "origin": "",
+        },
     )
 
 
-def load_corpus(root):
-    """Every real subject we can find, keyed by the exercise it belongs to."""
-    corpus = {}
+def load_corpus(root: str) -> dict[str, CorpusEntry]:
+    """Return every real subject found, keyed by its exercise."""
+    corpus: dict[str, CorpusEntry] = {}
 
     for path in sorted(glob.glob(os.path.join(root, "nigal-*"))):
         for name, body in BLOCK.findall(_read(path)):
             entry = _entry(corpus, name)
             if entry["rank"] < (0, 1):
-                entry.update(body=body, rank=(0, 1), origin=path)
+                entry["body"] = body
+                entry["rank"] = (0, 1)
+                entry["origin"] = path
 
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d != ".git"]
@@ -127,7 +158,9 @@ def load_corpus(root):
 
             rank = _rank(root, path)
             if rank > entry["rank"]:
-                entry.update(body=body, rank=rank, origin=path)
+                entry["body"] = body
+                entry["rank"] = rank
+                entry["origin"] = path
 
             # Placement accumulates from every copy: an exercise legitimately
             # appears in more than one exam, at a different level in each.
@@ -144,8 +177,8 @@ def load_corpus(root):
     return {name: entry for name, entry in corpus.items() if entry["body"]}
 
 
-def _find_examples(subject_path):
-    """examples.txt sits either beside the subject or one directory up."""
+def _find_examples(subject_path: str) -> str:
+    """Return examples.txt, beside the subject or one directory up."""
     directory = os.path.dirname(subject_path)
     for candidate in (
         os.path.join(directory, "examples.txt"),
@@ -156,12 +189,14 @@ def _find_examples(subject_path):
     return ""
 
 
-def field(body, label):
+def field(body: str, label: str) -> str | None:
+    """Return the value of a `Label : value` header line, if present."""
     match = re.search(rf"^{label}\s*:(.*)$", body, re.M)
     return match.group(1).strip() if match else None
 
 
-def real_prototype(body, name):
+def real_prototype(body: str, name: str) -> str | None:
+    """Return the prototype a real subject declares for `name`, if any."""
     for line in body.splitlines():
         text = line.strip()
         if re.search(rf"\b{name}\s*\(", text) and text.endswith(";"):
@@ -169,7 +204,7 @@ def real_prototype(body, name):
     return None
 
 
-def transcripts(body, name):
+def transcripts(body: str, name: str) -> Iterator[tuple[list[str], list[str]]]:
     """Yield (argv, expected_lines) for comparable `| cat -e` sessions."""
     lines = body.splitlines()
     i = 0
@@ -195,15 +230,18 @@ def transcripts(body, name):
 
         indent = " " * (len(raw) - len(raw.lstrip()))
         i += 1
-        output, elided = [], False
+        output: list[str] = []
+        elided = False
         while i < len(lines):
             candidate = lines[i]
             candidate = (
-                candidate[len(indent):]
+                candidate.removeprefix(indent)
                 if candidate.startswith(indent)
                 else candidate.lstrip()
             )
-            if candidate.strip().startswith("$>") or not candidate.endswith("$"):
+            if candidate.strip().startswith("$>") or not candidate.endswith(
+                "$"
+            ):
                 break
             content = candidate[:-1]
             if content.strip() in ELISION:
@@ -214,11 +252,15 @@ def transcripts(body, name):
             yield argv[1:], output
 
 
-def _show_placement(placement):
-    return " ".join(f"{exam}/{level}" for exam, level in sorted(placement.items())) or "(nowhere)"
+def _show_placement(placement: dict[str, int]) -> str:
+    shown = " ".join(
+        f"{exam}/{level}" for exam, level in sorted(placement.items())
+    )
+    return shown or "(nowhere)"
 
 
-def main():
+def main() -> int:
+    """Audit the pack against the corpus; return the exit code."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--corpus",
@@ -237,11 +279,13 @@ def main():
         print(f"corpus at {args.corpus} contained no recognisable subjects.")
         return 0
 
-    print(f"corpus: {len(corpus)} real subjects   pack: {len(pack)} exercises\n")
+    print(
+        f"corpus: {len(corpus)} real subjects   pack: {len(pack)} exercises\n"
+    )
 
-    problems = []
-    agreed = []
-    unverifiable = []
+    problems: list[Problem] = []
+    agreed: list[tuple[str, int]] = []
+    unverifiable: list[str] = []
 
     for name, exercise in sorted(pack.items()):
         entry = corpus.get(name)
@@ -253,33 +297,54 @@ def main():
         placement = entry["placement"]
         if placement:
             if exercise["source"] == PISCINE_2026:
-                ours = {k: v for k, v in exercise["exams"].items() if k != EXTRA}
+                ours = {
+                    k: v for k, v in exercise["exams"].items() if k != EXTRA
+                }
                 if ours != placement:
                     problems.append(
-                        (name, "placement",
-                         f"corpus: {_show_placement(placement)}\n"
-                         f"              ours:   {_show_placement(ours)}")
+                        (
+                            name,
+                            "placement",
+                            f"corpus: {_show_placement(placement)}\n"
+                            f"              ours:   {_show_placement(ours)}",
+                        )
                     )
             else:
                 problems.append(
-                    (name, "placement",
-                     f"filed as {exercise['source']!r} but the 2026 pool has it at "
-                     f"{_show_placement(placement)}")
+                    (
+                        name,
+                        "placement",
+                        f"filed as {exercise['source']!r} but the 2026 pool"
+                        f" has it at {_show_placement(placement)}",
+                    )
                 )
 
         # --- structure -----------------------------------------------------
         proto = real_prototype(body, name)
         if proto and exercise["kind"] == spec.PROGRAM:
-            problems.append((name, "structure", f"corpus declares a function: {proto}"))
+            problems.append(
+                (name, "structure", f"corpus declares a function: {proto}")
+            )
         elif proto and exercise["prototype"]:
             a = re.sub(r"\s+", "", proto).rstrip(";")
             b = re.sub(r"\s+", "", exercise["prototype"]).rstrip(";")
             if a != b:
                 problems.append(
-                    (name, "prototype", f"corpus: {proto}\n              ours:   {exercise['prototype']}")
+                    (
+                        name,
+                        "prototype",
+                        f"corpus: {proto}\n"
+                        f"              ours:   {exercise['prototype']}",
+                    )
                 )
         elif not proto and exercise["kind"] == spec.FUNCTION:
-            problems.append((name, "structure", "corpus shows no prototype (likely a program)"))
+            problems.append(
+                (
+                    name,
+                    "structure",
+                    "corpus shows no prototype (likely a program)",
+                )
+            )
 
         # --- constraints ---------------------------------------------------
         allowed = field(body, "Allowed functions")
@@ -289,12 +354,16 @@ def main():
                 for a in allowed.split(",")
                 if a.strip() and a.strip().lower() not in ("none", "-")
             }
-            ours = {a.strip().lower() for a in exercise["allowed"]}
-            if real_set != ours:
+            ours_allowed = {a.strip().lower() for a in exercise["allowed"]}
+            if real_set != ours_allowed:
                 problems.append(
-                    (name, "allowed",
-                     f"corpus: {', '.join(sorted(real_set)) or '(none)'}\n"
-                     f"              ours:   {', '.join(sorted(ours)) or '(none)'}")
+                    (
+                        name,
+                        "allowed",
+                        f"corpus: {', '.join(sorted(real_set)) or '(none)'}\n"
+                        f"              ours:   "
+                        f"{', '.join(sorted(ours_allowed)) or '(none)'}",
+                    )
                 )
 
         # --- behaviour -----------------------------------------------------
@@ -309,15 +378,20 @@ def main():
         with tempfile.TemporaryDirectory() as work_dir:
             try:
                 binary = compile_solution(
-                    work_dir, exercise, spec.reference_sources(exercise), "reference"
+                    work_dir,
+                    exercise,
+                    spec.reference_sources(exercise),
+                    "reference",
                 )
-            except Exception as err:
+            except (BuildError, OSError, subprocess.TimeoutExpired) as err:
                 problems.append((name, "compile", str(err).splitlines()[0]))
                 continue
-            mismatched = []
+            mismatched: list[Mismatch] = []
             for argv, want in cases:
                 try:
-                    got, _ = run_test(binary, {"argv": argv, "stdin": ""})
+                    got, _ = run_test(
+                        binary, {"argv": argv, "stdin": "", "note": ""}
+                    )
                 except subprocess.TimeoutExpired:
                     mismatched.append((argv, want, ["<timed out>"]))
                     continue
@@ -342,14 +416,20 @@ def main():
         print("   " + ", ".join(f"{n}({c})" for n, c in agreed))
 
     if unverifiable:
-        print(f"\n{len(unverifiable)} in corpus but with no comparable `| cat -e` "
-              "examples (checked on structure and constraints only)")
+        print(
+            f"\n{len(unverifiable)} in corpus but with no comparable"
+            " `| cat -e` examples (checked on structure and constraints only)"
+        )
         print("   " + ", ".join(sorted(unverifiable)))
 
     mine_only = sorted(set(pack) - set(corpus))
-    corpus_only = sorted(n for n in set(corpus) - set(pack) if n.isidentifier())
-    print(f"\n{len(mine_only)} pack exercises are not in this corpus "
-          "(may be from another rank's pool, or invented)")
+    corpus_only = sorted(
+        n for n in set(corpus) - set(pack) if n.isidentifier()
+    )
+    print(
+        f"\n{len(mine_only)} pack exercises are not in this corpus "
+        "(may be from another rank's pool, or invented)"
+    )
     print("   " + ", ".join(mine_only))
     print(f"\n{len(corpus_only)} corpus exercises are missing from the pack")
     print("   " + ", ".join(corpus_only))

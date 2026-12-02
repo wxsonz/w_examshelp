@@ -3,7 +3,7 @@ so i waste tokens making things for people in my pool instead.
 
 # ExamsHelp ⚡
 
-A zero-dependency CLI for practising the 42 exams. Python 3 and `gcc`, nothing
+A zero-dependency CLI for practising the 42 exams. Python 3.10+ and `gcc`, nothing
 else to install.
 
 ```bash
@@ -107,8 +107,8 @@ real `.c` reference, plain-text subjects, a small config, one test per line. No
 Python and no escaping, and adding one touches nobody else's files.
 
 ```bash
-python3 engine/scripts/new_exercise.py alen --exams exam_01/4
-python3 engine/scripts/build_db.py --only alen
+python3 -m engine.scripts.new_exercise alen --exams exam_01/4
+python3 -m engine.scripts.build_db --only alen
 ```
 
 The skeleton it writes already builds, so you can watch it pass and then change
@@ -137,9 +137,9 @@ apart — and why the reference has to be right.
 `engine/config/` is generated; don't edit it.
 
 ```bash
-python3 engine/scripts/build_db.py            # rebuild and verify
-python3 engine/scripts/build_db.py --check    # verify without writing
-python3 engine/scripts/build_db.py --only ft_split
+python3 -m engine.scripts.build_db            # rebuild and verify
+python3 -m engine.scripts.build_db --check    # verify without writing
+python3 -m engine.scripts.build_db --only ft_split
 ```
 
 The build fails loudly if a reference does not compile, if its output is
@@ -147,8 +147,8 @@ non-deterministic, if a shell transcript written into a subject is not what the
 reference actually prints, or if a do-nothing stub passes.
 
 ```bash
-python3 engine/scripts/selftest.py       # grade every reference and every stub
-python3 engine/scripts/audit_corpus.py   # compare the pack to real exam subjects
+python3 -m engine.scripts.selftest       # grade every reference and every stub
+python3 -m engine.scripts.audit_corpus   # compare the pack to real exam subjects
 ```
 
 ## Checking against real subjects
@@ -169,5 +169,21 @@ mistake is now a build-time disagreement rather than something to notice by eye.
 It earned its keep immediately: `aff_a`, `aff_z`, `str_capitalizer`,
 `ft_countdown`, `lcm` and `ft_atoi_base` were all confidently wrong until it ran.
 If you have no corpus, the script says so and exits 0.
+
+## Working on the engine
+
+Run the scripts from the repository root, as modules (`python3 -m
+engine.scripts.build_db`), not as files. The code passes 42's Python rules
+(`flake8`, and `mypy` with the subject's flags) plus `mypy --strict`, and has
+no module-level mutable state. One command checks all of it, then builds and
+grades the whole pack:
+
+```bash
+make install   # once: the dev tools (flake8, mypy, ruff), via uv
+make check     # lint, types, format, hidden state, build --check, selftest
+make fmt       # the only target that rewrites files
+```
+
+CI runs `make check` on Python 3.10, the oldest version supported.
 
 Good luck with your studies.

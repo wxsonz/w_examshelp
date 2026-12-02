@@ -1,3 +1,7 @@
 #!/usr/bin/env bash
+# Run ExamsHelp from anywhere. The engine is a package, run with `python3 -m`;
+# PYTHONSAFEPATH keeps a folder named `engine` in the current directory from
+# being imported instead (Python 3.11+; 3.10 ignores it).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-python3 "$SCRIPT_DIR/engine/main.py" "$@"
+PYTHONSAFEPATH=1 PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}" \
+	exec python3 -m engine "$@"
